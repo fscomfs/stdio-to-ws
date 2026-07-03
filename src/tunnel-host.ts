@@ -1,17 +1,17 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { join } from "node:path";
+import { TunnelRelayTunnelHost } from "@microsoft/dev-tunnels-connections";
 import {
-  TunnelManagementHttpClient,
-  ManagementApiVersions,
-} from "@microsoft/dev-tunnels-management";
-import {
-  TunnelAccessScopes,
-  TunnelAccessControlEntryType,
   type Tunnel,
+  TunnelAccessControlEntryType,
+  TunnelAccessScopes,
   type TunnelPort,
 } from "@microsoft/dev-tunnels-contracts";
-import { TunnelRelayTunnelHost } from "@microsoft/dev-tunnels-connections";
+import {
+  ManagementApiVersions,
+  TunnelManagementHttpClient,
+} from "@microsoft/dev-tunnels-management";
 
 let isQuiet = false;
 
@@ -74,9 +74,7 @@ async function startDeviceCodeFlow(): Promise<DeviceCodeResponse> {
     body: `client_id=${GITHUB_CLIENT_ID}&scope=${encodeURIComponent(GITHUB_SCOPES)}`,
   });
   if (!res.ok) {
-    throw new Error(
-      `GitHub device code request failed: ${res.status} ${await res.text()}`,
-    );
+    throw new Error(`GitHub device code request failed: ${res.status} ${await res.text()}`);
   }
   return (await res.json()) as DeviceCodeResponse;
 }
@@ -137,11 +135,7 @@ async function authenticate(): Promise<TunnelAuthToken> {
   console.log(`  Open ${dcr.verification_uri} and enter code: ${dcr.user_code}`);
   console.log();
 
-  const accessToken = await pollForDeviceCodeToken(
-    dcr.device_code,
-    dcr.interval,
-    dcr.expires_in,
-  );
+  const accessToken = await pollForDeviceCodeToken(dcr.device_code, dcr.interval, dcr.expires_in);
 
   const token: TunnelAuthToken = {
     token: accessToken,
@@ -157,9 +151,7 @@ async function authenticate(): Promise<TunnelAuthToken> {
 
 // --- Tunnel Management ---
 
-function createManagementClient(
-  token: TunnelAuthToken,
-): TunnelManagementHttpClient {
+function createManagementClient(token: TunnelAuthToken): TunnelManagementHttpClient {
   const tokenCallback = async () => `github ${token.token}`;
   return new TunnelManagementHttpClient(
     "stdio-to-ws/0.2.0",
@@ -190,24 +182,18 @@ export async function startTunnelHost(opts: {
     if (tunnelName) {
       // Try to find existing tunnel by name
       try {
-        const found = await managementClient.getTunnel(
-          { name: tunnelName } as Tunnel,
-          {
-            includePorts: true,
-            tokenScopes: [TunnelAccessScopes.Host],
-          },
-        );
+        const found = await managementClient.getTunnel({ name: tunnelName } as Tunnel, {
+          includePorts: true,
+          tokenScopes: [TunnelAccessScopes.Host],
+        });
         if (!found) throw new Error("not found");
         tunnel = found;
         log(`Found existing tunnel: ${tunnelName}`);
       } catch {
         // Create new tunnel with the given name
-        tunnel = await managementClient.createTunnel(
-          { name: tunnelName } as Tunnel,
-          {
-            tokenScopes: [TunnelAccessScopes.Host],
-          },
-        );
+        tunnel = await managementClient.createTunnel({ name: tunnelName } as Tunnel, {
+          tokenScopes: [TunnelAccessScopes.Host],
+        });
         log(`Created tunnel: ${tunnelName}`);
       }
     } else {
@@ -262,9 +248,7 @@ export async function startTunnelHost(opts: {
     console.log();
     console.log(`  Tunnel URL: ${url}`);
     console.log();
-    log(
-      "Remote clients can connect to this URL from Agmente or any WebSocket client",
-    );
+    log("Remote clients can connect to this URL from Agmente or any WebSocket client");
 
     // Keep alive — clean up on process exit
     const cleanup = async () => {

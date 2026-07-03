@@ -7,7 +7,7 @@ import { startTunnelHost } from "./tunnel-host.js";
 const argv = minimist(process.argv.slice(2), {
   alias: { p: "port", h: "help", q: "quiet", g: "grace-period" },
   default: { port: 3000, "grace-period": "30" },
-  boolean: ["quiet", "persist", "1", "tunnel"],  // Treat -1 as a boolean so we can detect it
+  boolean: ["quiet", "persist", "1", "tunnel"], // Treat -1 as a boolean so we can detect it
   string: ["grace-period", "tunnel-name"],
 });
 

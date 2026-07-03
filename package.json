@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@rebornix/stdio-to-ws",
+  "name": "@fscomfs/stdio-to-ws",
   "version": "0.2.0",
   "publishConfig": {
     "access": "public"
@@ -9,7 +9,7 @@
   "sideEffects": false,
   "repository": {
     "type": "git",
-    "url": "https://github.com/rebornix/stdio-to-ws"
+    "url": "https://github.com/fscomfs/stdio-to-ws"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

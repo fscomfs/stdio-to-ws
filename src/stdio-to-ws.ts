@@ -52,9 +52,9 @@ function cleanupClient(clientId: string): void {
 function handleWebSocketConnection(
   command: string[],
   webSocket: WebSocket,
-  options: { persist: boolean; gracePeriodMs: number; clientId?: string },
+  options: { persist: boolean; gracePeriodMs: number; clientId?: string; env?: Record<string, string> },
 ): void {
-  const { persist, gracePeriodMs, clientId: requestedId } = options;
+  const { persist, gracePeriodMs, clientId: requestedId, env: clientEnv } = options;
 
   // -1 means infinite grace period (no cleanup)
   const isInfinite = gracePeriodMs === -1;
@@ -93,7 +93,9 @@ function handleWebSocketConnection(
     });
 
     webSocket.on("close", () => {
-      log(`WebSocket closed for client ${client.id}${isInfinite ? " (infinite persistence)" : ", starting grace period"}`);
+      log(
+        `WebSocket closed for client ${client.id}${isInfinite ? " (infinite persistence)" : ", starting grace period"}`,
+      );
       if (!isInfinite) {
         client.cleanupTimer = setTimeout(() => {
           cleanupClient(client.id);
@@ -105,7 +107,9 @@ function handleWebSocketConnection(
   }
 
   // Create new connection
-  const child = spawn(command[0]!, command.slice(1));
+  const child = spawn(command[0]!, command.slice(1), {
+    env: clientEnv ? { ...process.env, ...clientEnv } : process.env,
+  });
   const clientId = requestedId || randomUUID();
 
   const client: Client = { id: clientId, child, ws: webSocket, buffer: [] };
@@ -141,7 +145,9 @@ function handleWebSocketConnection(
   webSocket.on("close", () => {
     if (persist) {
       const isInfinite = gracePeriodMs === -1;
-      log(`WebSocket closed for client ${clientId}${isInfinite ? " (infinite persistence)" : ", starting grace period"}`);
+      log(
+        `WebSocket closed for client ${clientId}${isInfinite ? " (infinite persistence)" : ", starting grace period"}`,
+      );
       if (!isInfinite) {
         client.cleanupTimer = setTimeout(() => {
           cleanupClient(clientId);
@@ -187,11 +193,11 @@ export function startWebSocketServer(opts: {
     port,
     verifyClient: corsOrigin
       ? ({ origin }: { origin: string }) => {
-        if (corsOrigin === true) return true;
-        if (typeof corsOrigin === "string") return origin === corsOrigin;
-        if (Array.isArray(corsOrigin)) return corsOrigin.includes(origin);
-        return false;
-      }
+          if (corsOrigin === true) return true;
+          if (typeof corsOrigin === "string") return origin === corsOrigin;
+          if (Array.isArray(corsOrigin)) return corsOrigin.includes(origin);
+          return false;
+        }
       : undefined,
   });
 
@@ -201,10 +207,26 @@ export function startWebSocketServer(opts: {
 
   wss.on("connection", (webSocket, request) => {
     const clientId = request.headers["x-client-id"] as string | undefined;
-    log("New WebSocket connection", clientId ? `(X-Client-Id: ${clientId})` : "(no X-Client-Id header)");
-    handleWebSocketConnection(command, webSocket, { persist, gracePeriodMs, clientId });
+    const envHeader = request.headers["x-env"] as string | undefined;
+
+    let clientEnv: Record<string, string> | undefined;
+    if (envHeader) {
+      try {
+        clientEnv = JSON.parse(envHeader);
+      } catch {
+        logError("Invalid X-Env header, must be a JSON object");
+      }
+    }
+
+    log(
+      "New WebSocket connection",
+      clientId ? `(X-Client-Id: ${clientId})` : "(no X-Client-Id header)",
+    );
+    handleWebSocketConnection(command, webSocket, { persist, gracePeriodMs, clientId, env: clientEnv });
   });
 
   const graceDisplay = gracePeriodMs === -1 ? "infinite" : `${gracePeriodMs / 1000}s`;
-  log(`WebSocket server listening on port ${port}${persist ? ` (persistence enabled, grace period: ${graceDisplay})` : ''}`);
+  log(
+    `WebSocket server listening on port ${port}${persist ? ` (persistence enabled, grace period: ${graceDisplay})` : ""}`,
+  );
 }
