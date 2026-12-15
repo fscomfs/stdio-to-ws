@@ -6,9 +6,9 @@ import { startTunnelHost } from "./tunnel-host.js";
 
 const argv = minimist(process.argv.slice(2), {
   alias: { p: "port", h: "help", q: "quiet", g: "grace-period" },
-  default: { port: 3000, "grace-period": "30" },
   boolean: ["quiet", "persist", "1", "tunnel"], // Treat -1 as a boolean so we can detect it
-  string: ["grace-period", "tunnel-name"],
+  string: ["grace-period", "tunnel-name", "framing"],
+  default: { port: 3000, "grace-period": "30", framing: "line" },
 });
 
 const help = `Usage: stdio-to-ws [options] <command>
@@ -18,6 +18,7 @@ Options:
   --persist                      Enable process persistence for reconnections
   -g, --grace-period <seconds>   Grace period in seconds before killing child process on disconnect (default: 30, -1 for infinite, requires --persist)
   -q, --quiet                    Suppress logging output
+  --framing <line|raw>           How child stdout is split into WebSocket messages (default: line, one newline-delimited message per frame)
   --tunnel                       Expose the WebSocket server via a Dev Tunnel (auto-creates wss:// URL)
   --tunnel-name <name>           Use a named tunnel (reusable across restarts, implies --tunnel)
   -h, --help                     Show this help message
@@ -59,12 +60,19 @@ if (argv["1"] === true || argv["grace-period"] === "-1") {
   gracePeriodMs = gracePeriodSeconds * 1000;
 }
 
+const framing = argv.framing;
+if (framing !== "line" && framing !== "raw") {
+  console.error('Framing must be either "line" or "raw".');
+  process.exit(1);
+}
+
 void startWebSocketServer({
   command: parseArgsStringToArgv(cmd),
   port: argv.port,
   quiet: argv.quiet,
   persist: argv.persist,
   gracePeriodMs,
+  framing,
 });
 
 // Start tunnel host if --tunnel or --tunnel-name is provided

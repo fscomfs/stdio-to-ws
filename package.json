@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check --write",
     "build": "tsc",
-    "test": "echo 'No tests'",
+    "test": "npm run build && node --test \"test/*.test.mjs\"",
     "prepublishOnly": "npm run typecheck && npm run build",
     "pre-commit": "lint-staged"
   },
