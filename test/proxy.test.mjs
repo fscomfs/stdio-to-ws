@@ -1,11 +1,12 @@
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
+
 const MAIN = fileURLToPath(new URL("../dist/main.js", import.meta.url));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -45,8 +46,11 @@ async function startProxy(agent, extraArgs = []) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
-  proxy.stdout.on("data", (d) => (output += d));
-  proxy.stderr.on("data", (d) => (output += d));
+  const collect = (d) => {
+    output += d;
+  };
+  proxy.stdout.on("data", collect);
+  proxy.stderr.on("data", collect);
   proxy.output = () => output;
 
   // Wait for the server to report it is listening
@@ -105,7 +109,9 @@ function nextJson(ws, predicate = () => true) {
 }
 
 function nextClose(ws) {
-  return new Promise((resolve) => ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() })));
+  return new Promise((resolve) =>
+    ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() })),
+  );
 }
 
 function isAlive(pid) {
@@ -171,7 +177,9 @@ test("raw framing: stdout chunks are forwarded as-is", async (t) => {
   t.after(() => stopProxy(proxy));
 
   const ws = await connect(url);
-  const frame = await new Promise((resolve) => ws.once("message", (data) => resolve(data.toString())));
+  const frame = await new Promise((resolve) =>
+    ws.once("message", (data) => resolve(data.toString())),
+  );
   assert.equal(frame.match(/\n/g).length, 2, "both lines should arrive in a single frame");
 });
 
@@ -228,7 +236,11 @@ test("output produced while disconnected is replayed on reconnect", async (t) =>
     .filter((m) => typeof m.id === "number")
     .slice(0, 3)
     .map((m) => m.id);
-  assert.deepEqual(ids, [before + 1, before + 2, before + 3], "buffered messages must be replayed in order");
+  assert.deepEqual(
+    ids,
+    [before + 1, before + 2, before + 3],
+    "buffered messages must be replayed in order",
+  );
 });
 
 test("agent exit closes the socket that is currently attached, not the original one", async (t) => {

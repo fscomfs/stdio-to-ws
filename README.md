@@ -23,8 +23,16 @@ npx stdio-to-ws "npx @google/gemini-cli --experimental-acp" --port 3000
 --tunnel                       Expose the server via a Dev Tunnel (auto-creates a wss:// URL)
 --tunnel-name <name>           Use a named Dev Tunnel (reusable across restarts, implies --tunnel)
 -q, --quiet                    Suppress logging output
+--framing <line|raw>           How child stdout is split into WebSocket messages (default: line)
 -h, --help                     Show help message
 ```
+
+### Framing
+
+ACP (and JSON-RPC over stdio in general) is newline-delimited: one message per line. With the default
+`--framing line`, the bridge reassembles stdout into exactly one message per WebSocket frame, regardless of
+how the child's writes are chunked. Use `--framing raw` to forward stdout chunks as-is for protocols that
+are not line-based.
 
 ### Persistence Mode
 
@@ -39,6 +47,16 @@ When enabled:
 - Server sends `{"type": "connected", "clientId": "..."}` on new connection
 - Client saves the `clientId` and sends it via `X-Client-Id` header on reconnect
 - Messages are buffered during disconnection and replayed on reconnect
+- Server sends `{"type": "reconnect", "clientId": "..."}` on reconnect, followed by the buffered messages
+
+A `clientId` is bound to exactly one agent process, so only one connection is active at a time. If a client
+reconnects while its previous socket is still open (e.g. a half-open TCP connection after a network switch),
+the old socket is superseded and closed by the server with close code `4001`.
+
+Note that `--persist` only keeps the agent process alive; it does not persist the ACP session itself. If the
+process exits (crash, or grace period elapsed), a reconnect with the old `clientId` starts a fresh agent and
+returns a new `{"type": "connected"}` message. Resuming the conversation is then up to the agent's own
+session capabilities (`session/load` / `session/resume`).
 
 ### Dev Tunnels
 
@@ -76,6 +94,13 @@ If a tunnel with that name already exists it will be reused; otherwise a new one
 4. Starts a `TunnelRelayTunnelHost` that forwards incoming relay connections to `localhost:<port>`.
 
 The tunnel is cleaned up automatically on SIGINT/SIGTERM.
+
+## Development
+
+```bash
+pnpm install
+pnpm test        # builds, then runs the proxy test suite (test/*.test.mjs)
+```
 
 ## License
 

@@ -46,9 +46,9 @@ await new Promise((resolve, reject) => {
   setTimeout(() => reject(new Error("Timeout waiting for connection")), 5000);
 });
 
-// Test 2: Send a message
+// Test 2: Send a message (newline-terminated so line framing flushes it)
 console.log("\n--- Test 2: Echo test ---");
-ws1.send("hello");
+ws1.send("hello\n");
 await new Promise((resolve, reject) => {
   ws1.once("message", (data) => {
     const text = data.toString();
