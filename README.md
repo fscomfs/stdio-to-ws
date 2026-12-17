@@ -24,6 +24,9 @@ npx stdio-to-ws "npx @google/gemini-cli --experimental-acp" --port 3000
 --tunnel-name <name>           Use a named Dev Tunnel (reusable across restarts, implies --tunnel)
 -q, --quiet                    Suppress logging output
 --framing <line|raw>           How child stdout is split into WebSocket messages (default: line)
+--files <root[,root...]>       Directories the file channel may serve (default: /project)
+--files-max-mb <mb>            Largest file the file channel transfers (default: 256)
+--no-files                     Disable the file channel (it is on by default)
 -h, --help                     Show help message
 ```
 
@@ -57,6 +60,93 @@ Note that `--persist` only keeps the agent process alive; it does not persist th
 process exits (crash, or grace period elapsed), a reconnect with the old `clientId` starts a fresh agent and
 returns a new `{"type": "connected"}` message. Resuming the conversation is then up to the agent's own
 session capabilities (`session/load` / `session/resume`).
+
+### File Channel
+
+The same port also serves a small file-transfer protocol. It is **on by default** and limited to `/project`
+— the project directory of the instance layout this bridge is built into — so a start-up command does not
+have to name it:
+
+```bash
+npx stdio-to-ws --persist "copilot --acp"
+```
+
+`--files <root,…>` names other roots instead; `--no-files` turns the channel off. A root that does not
+exist confines nothing: on a machine without `/project` the default channel hand-shakes but answers
+`unsafe-path` to every path.
+
+A WebSocket connection that carries the request header `X-Channel: files` enters the file channel. Such a
+connection is never bridged to a child process, is not a persistent client and nothing is buffered for it.
+Connections without the header behave exactly as before. With the channel disabled (`--no-files`), a file
+channel connection is closed with code `4003` and no child process is started.
+
+The bridge has no authentication of its own; whoever can reach the port can use the file channel within
+the roots. Put it behind whatever guards the rest of the bridge.
+
+#### Handshake
+
+The first frame on a file channel connection is the handshake:
+
+```json
+{"type": "files", "proto": 1, "roots": ["/project"], "chunk": 1048576, "maxBytes": 268435456}
+```
+
+`roots` are the roots after symlink resolution (`[]` when none of them exists), `chunk` the largest binary
+frame either side sends, and `maxBytes` the bridge's file limit. A client should treat any other first
+frame — or none — as "this bridge
+does not have the file channel" and close the connection.
+
+#### Messages
+
+Text frames carry JSON control messages; binary frames carry file content. One operation is in flight at
+a time, and a binary frame is only valid inside the `write` or `read` that is in flight.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| client → bridge | `{"id": 1, "op": "stat", "path": "/project/a.txt"}` | File type and size |
+| client → bridge | `{"id": 2, "op": "list", "path": "/project"}` | Direct children, sorted by name, dot entries included |
+| client → bridge | `{"id": 3, "op": "mkdir", "path": "/project/x/y"}` | Create a directory and its parents; already existing is fine |
+| client → bridge | `{"id": 4, "op": "write", "path": "/project/a.bin", "size": 3, "mode": 384}` | Start a write; followed by `size` bytes of binary frames |
+| client → bridge | `{"id": 5, "op": "read", "path": "/project/a.bin", "maxBytes": 1048576}` | Read a file; refuses it with `too-large` when larger than `maxBytes` |
+| bridge → client | `{"id": 4, "accepted": true}` | The write is open and waiting for data |
+| bridge → client | `{"ack": 1048576}` | Write progress: bytes received so far |
+| bridge → client | `{"id": n, "ok": true, ...}` | Final reply of operation `n` |
+| bridge → client | `{"id": n, "ok": false, "code": "...", "message": "..."}` | Final reply: the operation failed |
+
+Final replies:
+
+| Operation | Success payload |
+|---|---|
+| `stat` | `type` (`file` / `directory` / `other`), plus `size` and `mtimeMs` for files |
+| `list` | `entries`: `[{ name, type, size?, mtimeMs? }]` |
+| `mkdir` | — |
+| `write` | `size`, `sha256` (lowercase hex, of the bytes written) |
+| `read` | The file's bytes as binary frames, then `size` and `sha256` |
+
+Failure codes: `not-found`, `not-directory`, `is-directory`, `unsafe-path`, `too-large`, `size-mismatch`,
+`invalid-request`, `unknown-op`, `timeout`, `io-error`.
+
+#### Writing
+
+Send `write`, wait for `accepted`, then stream the content in binary frames no larger than `chunk`. The
+bridge acknowledges every frame it has handed to the file with `ack`, and the final reply carries the
+sha-256 of what it wrote. Keep only a few frames (4 is a good window) unacknowledged: an
+acknowledgement means the bytes are written, not merely received.
+
+The content goes to a temporary file next to the target and replaces the target only when exactly `size`
+bytes have arrived, so an interrupted or failed write never leaves a partial target behind. A write that
+receives no data for 60 seconds is abandoned.
+
+#### Paths
+
+Paths are absolute. `..`, `.` and empty segments are rejected, and the path — after resolving symlinks —
+must lie inside one of the roots; otherwise the reply is `unsafe-path` and nothing is touched. There is no
+delete, move or execute operation.
+
+#### Protocol violations
+
+A frame the bridge cannot make sense of (a binary frame outside a write, a non-JSON text frame, a reused
+`id`, a second request while one is in flight) closes the connection with code `4002`.
 
 ### Dev Tunnels
 

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import minimist from "minimist";
 import { parseArgsStringToArgv } from "string-argv";
+import { DEFAULT_FILE_ROOTS } from "./file-channel.js";
 import { startWebSocketServer } from "./stdio-to-ws.js";
 import { startTunnelHost } from "./tunnel-host.js";
 
 const argv = minimist(process.argv.slice(2), {
   alias: { p: "port", h: "help", q: "quiet", g: "grace-period" },
-  boolean: ["quiet", "persist", "1", "tunnel"], // Treat -1 as a boolean so we can detect it
-  string: ["grace-period", "tunnel-name", "framing"],
+  boolean: ["quiet", "persist", "1", "tunnel", "no-files"], // Treat -1 as a boolean so we can detect it
+  string: ["grace-period", "tunnel-name", "framing", "files", "files-max-mb"],
   default: { port: 3000, "grace-period": "30", framing: "line" },
 });
 
@@ -21,6 +22,9 @@ Options:
   --framing <line|raw>           How child stdout is split into WebSocket messages (default: line, one newline-delimited message per frame)
   --tunnel                       Expose the WebSocket server via a Dev Tunnel (auto-creates wss:// URL)
   --tunnel-name <name>           Use a named tunnel (reusable across restarts, implies --tunnel)
+  --files <root[,root...]>       Directories the file channel may serve (default: /project)
+  --files-max-mb <mb>            Largest file the file channel transfers (default: 256)
+  --no-files                     Disable the file channel (it is on by default)
   -h, --help                     Show this help message
 
 Example:
@@ -60,6 +64,33 @@ if (argv["1"] === true || argv["grace-period"] === "-1") {
   gracePeriodMs = gracePeriodSeconds * 1000;
 }
 
+// The file channel is on by default (it serves `/project`); the instance's
+// start-up command does not have to name it. `--files` names the roots
+// instead, `--no-files` turns the channel off. (minimist reports `--no-files`
+// as `files: false`, not as a `no-files` key.)
+const fileChannelOff = argv["no-files"] === true || argv.files === false;
+const fileRoots = fileChannelOff
+  ? []
+  : typeof argv.files === "string"
+    ? [
+        ...new Set(
+          argv.files
+            .split(",")
+            .map((root) => root.trim())
+            .filter((root) => root.length > 0),
+        ),
+      ]
+    : DEFAULT_FILE_ROOTS;
+if (typeof argv.files === "string" && fileRoots.length === 0) {
+  console.error("--files needs at least one directory.");
+  process.exit(1);
+}
+const filesMaxMb = argv["files-max-mb"] === undefined ? 256 : Number(argv["files-max-mb"]);
+if (!Number.isSafeInteger(filesMaxMb) || filesMaxMb <= 0) {
+  console.error("--files-max-mb must be a positive integer.");
+  process.exit(1);
+}
+
 const framing = argv.framing;
 if (framing !== "line" && framing !== "raw") {
   console.error('Framing must be either "line" or "raw".');
@@ -73,6 +104,8 @@ void startWebSocketServer({
   persist: argv.persist,
   gracePeriodMs,
   framing,
+  fileRoots,
+  fileMaxBytes: filesMaxMb * 1024 * 1024,
 });
 
 // Start tunnel host if --tunnel or --tunnel-name is provided

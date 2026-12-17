@@ -4,6 +4,13 @@ import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { inspect } from "node:util";
 import { WebSocket, WebSocketServer } from "ws";
+import {
+  attachFileChannel,
+  DEFAULT_FILE_ROOTS,
+  FILE_CHANNEL_HEADER,
+  FILE_DISABLED_CLOSE_CODE,
+  type FileChannelOptions,
+} from "./file-channel.js";
 
 let isQuiet = false;
 
@@ -268,6 +275,10 @@ export function startWebSocketServer(opts: {
   persist?: boolean;
   gracePeriodMs?: number;
   framing?: Framing;
+  /** Directory paths the file channel may operate in; empty = file channel disabled. Default: `/project`. */
+  fileRoots?: string[];
+  /** Largest file the file channel writes or reads, in bytes. Default: 268435456 (256 MiB). */
+  fileMaxBytes?: number;
 }): void {
   const {
     port,
@@ -277,6 +288,8 @@ export function startWebSocketServer(opts: {
     persist = false,
     gracePeriodMs = 30000,
     framing = "line",
+    fileRoots = DEFAULT_FILE_ROOTS,
+    fileMaxBytes = 268435456,
   } = opts;
   isQuiet = quiet;
 
@@ -309,6 +322,23 @@ export function startWebSocketServer(opts: {
       }
     }
 
+    // The file channel is a separate mode of the same port: such a connection
+    // is never bridged to a child process.
+    if (request.headers[FILE_CHANNEL_HEADER] === "files") {
+      if (fileRoots.length === 0) {
+        log("Refused a file channel connection: the file channel is disabled (--no-files)");
+        webSocket.close(FILE_DISABLED_CLOSE_CODE, "file channel is not enabled");
+        return;
+      }
+      log(`File channel connection (roots: ${fileRoots.join(", ")})`);
+      const fileOptions: FileChannelOptions = { roots: fileRoots, maxBytes: fileMaxBytes, log };
+      void attachFileChannel(webSocket, fileOptions).catch((error: unknown) => {
+        logError("File channel failed to start:", error);
+        webSocket.close(FILE_DISABLED_CLOSE_CODE, "file channel failed to start");
+      });
+      return;
+    }
+
     log(
       "New WebSocket connection",
       clientId ? `(X-Client-Id: ${clientId})` : "(no X-Client-Id header)",
@@ -326,4 +356,7 @@ export function startWebSocketServer(opts: {
   log(
     `WebSocket server listening on port ${port}${persist ? ` (persistence enabled, grace period: ${graceDisplay})` : ""} (framing: ${framing})`,
   );
+  if (fileRoots.length > 0) {
+    log(`File channel enabled (roots: ${fileRoots.join(", ")}, max file: ${fileMaxBytes} bytes)`);
+  }
 }
