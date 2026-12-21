@@ -22,7 +22,7 @@ Options:
   --framing <line|raw>           How child stdout is split into WebSocket messages (default: line, one newline-delimited message per frame)
   --tunnel                       Expose the WebSocket server via a Dev Tunnel (auto-creates wss:// URL)
   --tunnel-name <name>           Use a named tunnel (reusable across restarts, implies --tunnel)
-  --files <root[,root...]>       Directories the file channel may serve (default: /project)
+  --files <root[,root...]>       Directories the file channel may serve (default: /, any path)
   --files-max-mb <mb>            Largest file the file channel transfers (default: 256)
   --no-files                     Disable the file channel (it is on by default)
   -h, --help                     Show this help message
@@ -64,7 +64,7 @@ if (argv["1"] === true || argv["grace-period"] === "-1") {
   gracePeriodMs = gracePeriodSeconds * 1000;
 }
 
-// The file channel is on by default (it serves `/project`); the instance's
+// The file channel is on by default (it serves `/`, i.e. any path); the instance's
 // start-up command does not have to name it. `--files` names the roots
 // instead, `--no-files` turns the channel off. (minimist reports `--no-files`
 // as `files: false`, not as a `no-files` key.)

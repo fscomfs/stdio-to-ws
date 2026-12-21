@@ -19,8 +19,8 @@ import { WebSocket } from "ws";
  *   binary frame  payload of the single in-flight `write` / `read`
  *
  * One operation is in flight at a time. Every path is confined to the roots
- * given at startup (`--files`, default `/project`), symlinks included. There is deliberately no
- * delete, move or execute operation.
+ * given at startup (`--files`, default `/`, which serves any path), symlinks
+ * included. There is deliberately no delete, move or execute operation.
  */
 
 /** Protocol version announced in the handshake. */
@@ -36,12 +36,11 @@ export const FILE_PROTOCOL_ERROR_CLOSE_CODE = 4002;
 export const FILE_DISABLED_CLOSE_CODE = 4003;
 
 /**
- * Roots the file channel serves when the caller names none: the project
- * directory of the cvmart instance layout. A root that does not exist
- * confines nothing, so on a machine without it the channel answers
- * `unsafe-path` for every path instead of exposing anything.
+ * Roots the file channel serves when the caller names none: the filesystem
+ * root, which contains every absolute path, so the channel accepts any path.
+ * Narrow them with `--files`, or turn the channel off with `--no-files`.
  */
-export const DEFAULT_FILE_ROOTS: string[] = ["/project"];
+export const DEFAULT_FILE_ROOTS: string[] = ["/"];
 
 /** Payload upper bound of one binary frame. */
 export const FILE_CHUNK_BYTES = 1024 * 1024;
@@ -149,10 +148,18 @@ function fsFailure(error: unknown, pathname: string): Failure {
 }
 
 /**
+ * Whether a resolved path is `root` itself or lies underneath it. The root `/`
+ * contains every path, so naming it as a root lifts the confinement.
+ */
+function isWithinRoot(root: string, resolved: string): boolean {
+  return root === "/" || resolved === root || resolved.startsWith(`${root}/`);
+}
+
+/**
  * Normalize an absolute path and confine it to the roots: reject `..`, `.`,
  * empty segments and NUL lexically, then resolve the deepest existing
  * ancestor so a symlink cannot lead outside the roots. Returns the path the
- * operation should act on.
+ * operation should act on. A root of `/` admits any absolute path.
  */
 export async function resolveWithinRoots(pathname: string, roots: string[]): Promise<string> {
   if (!posix.isAbsolute(pathname) || pathname.includes("\0")) {
@@ -179,7 +186,7 @@ export async function resolveWithinRoots(pathname: string, roots: string[]): Pro
       existing = parent;
     }
   }
-  if (!roots.some((root) => resolved === root || resolved.startsWith(`${root}/`))) {
+  if (!roots.some((root) => isWithinRoot(root, resolved))) {
     throw new UnsafePathError("path is outside the roots this bridge serves");
   }
   return posix.join(resolved, ...rest);

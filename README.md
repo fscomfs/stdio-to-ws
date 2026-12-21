@@ -24,7 +24,7 @@ npx stdio-to-ws "npx @google/gemini-cli --experimental-acp" --port 3000
 --tunnel-name <name>           Use a named Dev Tunnel (reusable across restarts, implies --tunnel)
 -q, --quiet                    Suppress logging output
 --framing <line|raw>           How child stdout is split into WebSocket messages (default: line)
---files <root[,root...]>       Directories the file channel may serve (default: /project)
+--files <root[,root...]>       Directories the file channel may serve (default: /, any path)
 --files-max-mb <mb>            Largest file the file channel transfers (default: 256)
 --no-files                     Disable the file channel (it is on by default)
 -h, --help                     Show help message
@@ -63,17 +63,16 @@ session capabilities (`session/load` / `session/resume`).
 
 ### File Channel
 
-The same port also serves a small file-transfer protocol. It is **on by default** and limited to `/project`
-— the project directory of the instance layout this bridge is built into — so a start-up command does not
-have to name it:
+The same port also serves a small file-transfer protocol. It is **on by default** and its root is `/`, the
+filesystem root, so a start-up command does not have to name anything and the channel accepts any absolute
+path:
 
 ```bash
 npx stdio-to-ws --persist "copilot --acp"
 ```
 
-`--files <root,…>` names other roots instead; `--no-files` turns the channel off. A root that does not
-exist confines nothing: on a machine without `/project` the default channel hand-shakes but answers
-`unsafe-path` to every path.
+`--files <root,…>` narrows it to other roots instead; `--no-files` turns the channel off. A root that does
+not exist confines nothing.
 
 A WebSocket connection that carries the request header `X-Channel: files` enters the file channel. Such a
 connection is never bridged to a child process, is not a persistent client and nothing is buffered for it.
@@ -81,14 +80,16 @@ Connections without the header behave exactly as before. With the channel disabl
 channel connection is closed with code `4003` and no child process is started.
 
 The bridge has no authentication of its own; whoever can reach the port can use the file channel within
-the roots. Put it behind whatever guards the rest of the bridge.
+the roots. By default that is the whole filesystem, readable and writable as far as the bridge's own user
+can, so put the bridge behind whatever guards the rest of it, such as inside a container, or narrow the
+roots with `--files`.
 
 #### Handshake
 
 The first frame on a file channel connection is the handshake:
 
 ```json
-{"type": "files", "proto": 1, "roots": ["/project"], "chunk": 1048576, "maxBytes": 268435456}
+{"type": "files", "proto": 1, "roots": ["/"], "chunk": 1048576, "maxBytes": 268435456}
 ```
 
 `roots` are the roots after symlink resolution (`[]` when none of them exists), `chunk` the largest binary

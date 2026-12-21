@@ -275,7 +275,7 @@ export function startWebSocketServer(opts: {
   persist?: boolean;
   gracePeriodMs?: number;
   framing?: Framing;
-  /** Directory paths the file channel may operate in; empty = file channel disabled. Default: `/project`. */
+  /** Directory paths the file channel may operate in; empty = file channel disabled. Default: `/`. */
   fileRoots?: string[];
   /** Largest file the file channel writes or reads, in bytes. Default: 268435456 (256 MiB). */
   fileMaxBytes?: number;
