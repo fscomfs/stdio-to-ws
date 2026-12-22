@@ -140,9 +140,12 @@ receives no data for 60 seconds is abandoned.
 
 #### Paths
 
-Paths are absolute. `..`, `.` and empty segments are rejected, and the path — after resolving symlinks —
-must lie inside one of the roots; otherwise the reply is `unsafe-path` and nothing is touched. There is no
-delete, move or execute operation.
+Paths are absolute. `..`, `.` and empty segments are rejected; otherwise the reply is `unsafe-path` and nothing
+is touched. A path written under one of the roots is served as written, symlinks and all: `/projects/ev_sdk`
+may be a symlink to `/usr/local/ev_sdk`, and the files under it are reachable as
+`/projects/ev_sdk/...`, and the same holds when the root itself is a symlink. A path written anywhere else is served
+only when, symlinks followed, it lands inside
+the roots. There is no delete, move or execute operation.
 
 #### Protocol violations
 

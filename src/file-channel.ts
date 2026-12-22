@@ -19,8 +19,9 @@ import { WebSocket } from "ws";
  *   binary frame  payload of the single in-flight `write` / `read`
  *
  * One operation is in flight at a time. Every path is confined to the roots
- * given at startup (`--files`, default `/`, which serves any path), symlinks
- * included. There is deliberately no delete, move or execute operation.
+ * given at startup (`--files`, default `/`, which serves any path), a symlink
+ * under a root leading wherever it may. There is deliberately no delete,
+ * move or execute operation.
  */
 
 /** Protocol version announced in the handshake. */
@@ -93,8 +94,10 @@ type InFlight = WriteState | ReadState;
 interface Session {
   ws: WebSocket;
   options: FileChannelOptions;
-  /** The roots after `realpath`. */
+  /** The roots after `realpath`; announced in the handshake. */
   roots: string[];
+  /** Where a path written as is is served: each root as it was named and after `realpath`. */
+  allowedRoots: string[];
   inFlight: InFlight | undefined;
   /** Request ids answered so far; a reused id is a protocol violation. */
   seen: Set<number>;
@@ -148,45 +151,64 @@ function fsFailure(error: unknown, pathname: string): Failure {
 }
 
 /**
- * Whether a resolved path is `root` itself or lies underneath it. The root `/`
+ * Whether a path is `root` itself or lies underneath it. The root `/`
  * contains every path, so naming it as a root lifts the confinement.
  */
-function isWithinRoot(root: string, resolved: string): boolean {
-  return root === "/" || resolved === root || resolved.startsWith(`${root}/`);
+function isWithinRoot(root: string, pathname: string): boolean {
+  return root === "/" || pathname === root || pathname.startsWith(`${root}/`);
 }
 
 /**
  * Normalize an absolute path and confine it to the roots: reject `..`, `.`,
- * empty segments and NUL lexically, then resolve the deepest existing
- * ancestor so a symlink cannot lead outside the roots. Returns the path the
- * operation should act on. A root of `/` admits any absolute path.
+ * empty segments and NUL lexically. Returns the path the operation should
+ * act on.
+ *
+ * A path written under one of the roots is served as written, symlinks and
+ * all: `/projects/ev_sdk` may be a symlink to `/usr/local/ev_sdk`, and the
+ * files under it are still reachable through `/projects/ev_sdk/...`. A path
+ * written anywhere else is served only when it resolves, symlinks followed,
+ * to somewhere inside the roots.
  */
-export async function resolveWithinRoots(pathname: string, roots: string[]): Promise<string> {
+export async function resolveWithinRoots(
+  pathname: string,
+  session: Pick<Session, "roots" | "allowedRoots">,
+): Promise<string> {
   if (!posix.isAbsolute(pathname) || pathname.includes("\0")) {
     throw new UnsafePathError("path must be absolute and must not contain NUL");
   }
   // A single trailing slash is tolerated; any other empty segment is not.
-  const segments = pathname.replace(/\/$/, "").split("/").slice(1);
+  const requested = pathname.replace(/\/$/, "") || "/";
+  const segments = requested === "/" ? [] : requested.split("/").slice(1);
   if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
     throw new UnsafePathError("path must not contain empty, '.' or '..' segments");
   }
-  // Walk up to the deepest ancestor that exists on disk.
-  let existing = pathname.replace(/\/$/, "") || "/";
+  if (session.allowedRoots.some((root) => isWithinRoot(root, requested))) return requested;
+  // Written outside the roots. Walk up from the path as written: an ancestor
+  // that is one of the roots means the path was written under it after all,
+  // with a symlinked ancestor spelled out. Otherwise the nearest existing
+  // ancestor shows where its symlinks lead.
+  let current = requested;
   const rest: string[] = [];
-  let resolved: string;
+  let resolved: string | undefined;
   for (;;) {
     try {
-      resolved = await realpath(existing);
-      break;
+      const real = await realpath(current);
+      if (session.roots.includes(real)) return requested;
+      resolved ??= real;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      const parent = posix.dirname(existing);
-      if ((code !== "ENOENT" && code !== "ENOTDIR") || parent === existing) throw error;
-      rest.unshift(posix.basename(existing));
-      existing = parent;
+      // Until an existing ancestor turns up, an unusual failure is the operation's to report
+      if (resolved === undefined) {
+        const code = (error as NodeJS.ErrnoException).code;
+        const parent = posix.dirname(current);
+        if ((code !== "ENOENT" && code !== "ENOTDIR") || parent === current) throw error;
+        rest.unshift(posix.basename(current));
+      }
     }
+    const parent = posix.dirname(current);
+    if (parent === current) break;
+    current = parent;
   }
-  if (!roots.some((root) => isWithinRoot(root, resolved))) {
+  if (resolved === undefined || !session.roots.some((root) => isWithinRoot(root, resolved))) {
     throw new UnsafePathError("path is outside the roots this bridge serves");
   }
   return posix.join(resolved, ...rest);
@@ -295,7 +317,7 @@ async function beginWrite(
     send(session.ws, { id, ...failure("invalid-request", "mode must be an integer in 0..511") });
     return;
   }
-  const target = await resolveWithinRoots(request.path as string, session.roots);
+  const target = await resolveWithinRoots(request.path as string, session);
   const directory = posix.dirname(target);
   await mkdir(directory, { recursive: true });
   // The temp file lives in the target's directory so the final rename stays on one filesystem.
@@ -347,7 +369,7 @@ async function beginRead(
     return;
   }
   const pathname = request.path as string;
-  const target = await resolveWithinRoots(pathname, session.roots);
+  const target = await resolveWithinRoots(pathname, session);
   const stats = await stat(target);
   if (!stats.isFile()) {
     send(session.ws, { id, ...failure("is-directory", `not a file: ${pathname}`) });
@@ -451,19 +473,19 @@ async function onControl(session: Session, text: string): Promise<void> {
     } else if (op === "read") {
       await beginRead(session, id, request);
     } else if (op === "stat") {
-      const target = await resolveWithinRoots(pathname, session.roots);
+      const target = await resolveWithinRoots(pathname, session);
       const result = await statOf(target);
       session.options.log(`file stat ${pathname} (${String(result.type)})`);
       reply(result);
     } else if (op === "list") {
-      const target = await resolveWithinRoots(pathname, session.roots);
+      const target = await resolveWithinRoots(pathname, session);
       const result = await listOf(target);
       session.options.log(
         `file list ${pathname} (${Array.isArray(result.entries) ? result.entries.length : 0} entries)`,
       );
       reply(result);
     } else if (op === "mkdir") {
-      const target = await resolveWithinRoots(pathname, session.roots);
+      const target = await resolveWithinRoots(pathname, session);
       await mkdir(target, { recursive: true });
       session.options.log(`file mkdir ${pathname}`);
       reply({ ok: true });
@@ -504,9 +526,13 @@ async function protocolError(session: Session, error: unknown): Promise<void> {
  */
 export async function attachFileChannel(ws: WebSocket, options: FileChannelOptions): Promise<void> {
   const roots: string[] = [];
+  // A client may write a path under a root as the root was named, or as it resolves
+  const allowedRoots: string[] = [];
   for (const root of options.roots) {
     try {
-      roots.push(await realpath(root));
+      const resolved = await realpath(root);
+      roots.push(resolved);
+      allowedRoots.push(root.replace(/\/+$/, "") || "/", resolved);
     } catch {
       // A root that does not exist yet confines nothing and serves no path.
       options.log(`file channel root does not exist, ignoring it: ${root}`);
@@ -516,6 +542,7 @@ export async function attachFileChannel(ws: WebSocket, options: FileChannelOptio
     ws,
     options,
     roots,
+    allowedRoots,
     inFlight: undefined,
     seen: new Set(),
     chain: Promise.resolve(),

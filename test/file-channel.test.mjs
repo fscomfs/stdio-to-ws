@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -210,3 +210,65 @@ test("a narrower root still confines the channel", async (t) => {
   assert.equal((await write(channel, 2, join(root, "a.txt"), "hello")).ok, true);
   assert.equal(await readFile(join(root, "a.txt"), "utf8"), "hello");
 });
+
+test("a symlink inside a root that leads outside it is served", posixOnly, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "stdio-to-ws-files-root-"));
+  const evSdk = await mkdtemp(join(tmpdir(), "stdio-to-ws-files-ev-sdk-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(evSdk, { recursive: true, force: true }));
+  // Like /projects/ev_sdk -> /usr/local/ev_sdk
+  await symlink(evSdk, join(root, "ev_sdk"), "dir");
+  const { proxy, url } = await startProxy(["--files", root]);
+  t.after(() => stopProxy(proxy));
+
+  const channel = await openFiles(url);
+  t.after(() => channel.ws.terminate());
+  await nextJson(channel, (message) => message.type === "files");
+
+  const viaLink = join(root, "ev_sdk", "a.txt");
+  assert.equal((await write(channel, 1, viaLink, "hello")).ok, true);
+  // The file lands where the link points
+  assert.equal(await readFile(join(evSdk, "a.txt"), "utf8"), "hello");
+  assert.equal((await read(channel, 2, viaLink)).data, "hello");
+  const listed = await request(channel, { id: 3, op: "list", path: join(root, "ev_sdk") });
+  assert.deepEqual(
+    listed.entries.map((entry) => entry.name),
+    ["a.txt"],
+  );
+
+  // The link's target is not a root of its own
+  const direct = join(evSdk, "b.txt");
+  const refused = await request(channel, { id: 4, op: "write", path: direct, size: 5 });
+  assert.equal(refused.code, "unsafe-path");
+  await assert.rejects(readFile(direct));
+});
+
+test(
+  "a root that is itself a symlink is served through either of its paths",
+  posixOnly,
+  async (t) => {
+    const real = await mkdtemp(join(tmpdir(), "stdio-to-ws-files-real-"));
+    const evSdk = await mkdtemp(join(tmpdir(), "stdio-to-ws-files-ev-sdk-"));
+    t.after(() => rm(real, { recursive: true, force: true }));
+    t.after(() => rm(evSdk, { recursive: true, force: true }));
+    await symlink(evSdk, join(real, "ev_sdk"), "dir");
+    const link = join(workDir, "projects");
+    await symlink(real, link, "dir");
+    const { proxy, url } = await startProxy(["--files", link]);
+    t.after(() => stopProxy(proxy));
+
+    const channel = await openFiles(url);
+    t.after(() => channel.ws.terminate());
+    const handshake = await nextJson(channel, (message) => message.type === "files");
+    assert.deepEqual(handshake.roots, [await realpath(real)]);
+
+    // Written as the root was named, and as it resolves
+    assert.equal((await write(channel, 1, join(link, "a.txt"), "hello")).ok, true);
+    assert.equal(await readFile(join(real, "a.txt"), "utf8"), "hello");
+    assert.equal((await read(channel, 2, join(real, "a.txt"))).data, "hello");
+    // A symlink under a symlinked root, leaving both the named and the resolved root
+    assert.equal((await write(channel, 3, join(link, "ev_sdk", "b.txt"), "hello")).ok, true);
+    assert.equal(await readFile(join(evSdk, "b.txt"), "utf8"), "hello");
+    assert.equal((await read(channel, 4, join(real, "ev_sdk", "b.txt"))).data, "hello");
+  },
+);
